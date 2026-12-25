@@ -58,6 +58,7 @@ export class Table extends DurableObject {
 
   async commit(next) {
     if (next) this.s = Object.assign({}, this.s, next);
+    if (next && next.last.k === 'deal') this.s.left = {};      // new hands: anyone may sit anywhere again
     await this.ctx.storage.put('s', this.s);
     for (const ws of this.players()) {
       try { ws.send(JSON.stringify({ t: 'state', s: this.view(ws.deserializeAttachment().pid) })); } catch (e) {}
@@ -121,12 +122,21 @@ export class Table extends DurableObject {
     if (m.t === 'sit') {
       const to = m.seat | 0;
       if (to < 0 || to > 3 || (s.seats[to] && s.seats[to] !== pid)) return;
+      // Sitting down shows that seat's hand, so a player gets one seat per deal, even after leaving.
+      if (s.phase === 'play') {
+        const held = seat >= 0 ? seat : (s.left || {})[pid];
+        if (held !== undefined && held !== to) {
+          ws.send(JSON.stringify({ t: 'err', m: 'You can change seats after this game' }));
+          return;
+        }
+      }
       if (seat >= 0) s.seats[seat] = '';
       s.seats[to] = pid;
       if (!s.seats.includes(s.host)) s.host = pid;
       return this.commit();
     }
     if (m.t === 'leave') {
+      if (seat >= 0 && s.phase === 'play') s.left = Object.assign({}, s.left, { [pid]: seat });
       if (seat >= 0) s.seats[seat] = '';
       if (s.host === pid) s.host = s.seats.find(Boolean) || '';
       ws.serializeAttachment({ code: att.code, pid: '' });

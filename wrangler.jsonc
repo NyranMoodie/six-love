@@ -1,6 +1,7 @@
 {
   // Cloudflare Worker: serves the game from ./public and runs one Durable Object per table.
   "name": "six-love",
+  "account_id": "4833a9a3e2a8c7cbd02c0c7aa4d730fc",
   "main": "src/worker.js",
   "compatibility_date": "2026-06-01",
   "assets": { "directory": "./public", "binding": "ASSETS" },
