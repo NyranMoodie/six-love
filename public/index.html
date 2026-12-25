@@ -41,7 +41,7 @@ h1,h2,.disp{font-family:"Archivo Black",Archivo,sans-serif;letter-spacing:.01em;
   <button class="ib" id="bMenu" aria-label="Menu">☰</button>
 </div>
 <div id="menu" hidden>
-  <button id="mSeats">Seats &amp; players</button>
+  <button id="mSeats">Name &amp; seats</button>
   <button id="mRules">Rules</button>
   <button id="mSound">Sound: on</button>
   <button id="mLeave">Leave table</button>
@@ -63,10 +63,17 @@ h1,h2,.disp{font-family:"Archivo Black",Archivo,sans-serif;letter-spacing:.01em;
 #sides button{background:var(--gold);color:#1b1206;border:0;border-radius:12px;padding:11px 18px;font-family:"Archivo Black";font-size:15px;cursor:pointer}
 #toast{position:fixed;left:50%;top:58px;transform:translateX(-50%);background:var(--card);border:1px solid var(--gold);padding:8px 16px;border-radius:10px;font-weight:700;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90vw;text-align:center;z-index:9}
 #toast.on{opacity:1}
+#boom{position:fixed;left:0;right:0;top:52%;text-align:center;font-family:"Archivo Black",Archivo,sans-serif;font-size:clamp(40px,11vw,104px);line-height:1;pointer-events:none;z-index:8;opacity:0;transform:translateY(-50%) scale(2.2) rotate(-5deg);transition:opacity .2s,transform .28s cubic-bezier(.2,1.6,.4,1);-webkit-text-stroke:2px #120d08;text-shadow:0 6px 0 rgba(0,0,0,.55)}
+#boom.gold{color:var(--gold)}#boom.red{color:var(--red)}
+#boom.on{opacity:1;transform:translateY(-50%) scale(1) rotate(-5deg)}
+.confetti{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:7}
+.confetti i{position:absolute;top:-20px;width:9px;height:15px;animation:fall 2s ease-in both}
+@keyframes fall{to{transform:translate(var(--x),105vh) rotate(var(--r))}}
 </style>
 <div id="seats"></div>
 <div id="status" hidden><div id="sides" hidden><button id="bL"></button><button id="bR"></button></div><div id="statusText"></div></div>
 <div id="toast" role="status"></div>
+<div id="boom" aria-hidden="true"></div>
 
 <style>
 .ov{position:fixed;inset:0;display:grid;place-items:center;padding:16px;background:rgba(10,7,4,.72);overflow:auto;z-index:5}
@@ -110,13 +117,13 @@ h2{font-size:24px;line-height:1.1}
     <p class="kicker">Jamaican dominoes</p>
     <h1>Six Love</h1>
     <p class="sub">Four at the table. Double six poses. No drawing — if you can't play, you pass.</p>
+    <input class="pname" id="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" aria-label="Your name">
     <div class="lab">Game</div>
     <div class="seg" id="segMode"><button data-v="partner">Partner</button><button data-v="cut">Cut-throat</button></div>
     <div class="lab">Scoring</div>
     <div class="seg" id="segScore"><button data-v="sixlove">Six love</button><button data-v="straight">First to six</button></div>
     <p class="note" id="typeNote"></p>
     <button class="btn" id="bSolo">Play against bots</button>
-    <input class="pname" id="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" aria-label="Your name" hidden>
     <button class="btn alt" id="bCreate" disabled>Start an online table</button>
     <div class="join"><input id="code" maxlength="4" placeholder="CODE" autocomplete="off" aria-label="Table code"><button class="btn alt" id="bJoin" disabled>Join</button></div>
     <p class="note" id="netNote">Checking whether online tables are available…</p>
@@ -129,6 +136,7 @@ h2{font-size:24px;line-height:1.1}
     <p class="kicker">Online table</p>
     <h2>Table <span id="lCode"></span></h2>
     <p class="note">Share the code or the table link. Empty seats are played by bots. Tap a seat to sit there.</p>
+    <div id="lNameBox"><input class="pname" id="lname" maxlength="16" placeholder="Type your name" autocomplete="nickname" aria-label="Your name"></div>
     <div class="tbl" id="lSeats"></div>
     <div class="seg" id="lMode"><button data-v="partner">Partner</button><button data-v="cut">Cut-throat</button></div>
     <div class="seg" id="lScore"><button data-v="sixlove">Six love</button><button data-v="straight">First to six</button></div>

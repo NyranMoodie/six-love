@@ -21,7 +21,8 @@ const wsOn = () => online && !!net && net.kind === 'ws';
 let pick = { mode: 'partner', scoring: 'sixlove' };
 let sel = -1;                 // selected tile in my hand
 let seatsPanel = false;       // lobby card opened from the in-game menu
-let soundOn = true;
+let soundOn = true, myName = '';
+try { soundOn = localStorage.getItem('sixlove.sound') !== 'off'; myName = localStorage.getItem('sixlove.name') || ''; } catch (e) {}
 let autoT = 0, nextT = 0;
 const names = {};
 const myUid = () => (online ? net.uid : 'me');
@@ -35,6 +36,8 @@ const seatName = seat => {
   if (wsOn()) return (S.names && S.names[seat]) || 'Player ' + (seat + 1);
   return names[uid] || 'Player ' + (seat + 1);
 };
+// Labels show my own name too; sentences keep saying "You".
+const seatLabel = seat => (seat === mySeat() && myName.trim() && !(online && !wsOn()) ? myName.trim() + ' (you)' : seatName(seat));
 const sideName = side => {
   if (S.mode !== 'partner') return seatName(side);
   const m = mySeat();
@@ -287,7 +290,7 @@ function drawSeats() {
     const el = seatEls[p];
     el.hidden = !show;
     if (!show) continue;
-    const r = rel(p), me = p === mySeat(), nm = seatName(p);
+    const r = rel(p), me = p === mySeat(), nm = seatLabel(p);
     el.className = 'seat' + (S.mode === 'partner' ? ' t' + (p % 2) : '') + (me ? ' me' : '') + (S.phase === 'play' && S.turn === p ? ' turn' : '');
     el.children[0].textContent = nm[0].toUpperCase();
     el.children[1].textContent = nm + (S.seats[p] ? '' : ' · bot');
@@ -307,28 +310,118 @@ function bubble(seat, text) {
 }
 
 /* ---------- sound ---------- */
-let actx = null;
-function thump(at, freq, vol, noisy) {
-  if (!actx || !soundOn) return;
+// Everything runs through one compressor, so it is loud on phone speakers without distorting.
+let actx = null, bus = null, noiseBuf = null;
+function wakeAudio() {
+  if (!actx) {
+    try {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      bus = actx.createGain(); bus.gain.value = 1.8;
+      const c = actx.createDynamicsCompressor(), out = actx.createGain();
+      c.threshold.value = -16; c.knee.value = 6; c.ratio.value = 12; c.attack.value = 0.002; c.release.value = 0.12;
+      out.gain.value = 0.8;
+      bus.connect(c); c.connect(out); out.connect(actx.destination);
+      noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    } catch (e) { actx = null; }
+  }
+  if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
+}
+addEventListener('pointerdown', wakeAudio, true);
+addEventListener('keydown', wakeAudio, true);
+function env(at, vol, len) {
   const t = actx.currentTime + at, g = actx.createGain();
-  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
-  g.connect(actx.destination);
-  const o = actx.createOscillator(); o.type = 'triangle';
-  o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(freq * 0.5, t + 0.08);
-  o.connect(g); o.start(t); o.stop(t + 0.1);
-  if (noisy) {
-    const n = actx.createBufferSource(), buf = actx.createBuffer(1, 2205, 44100), d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 2;
-    const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 2400;
-    n.buffer = buf; n.connect(f); f.connect(g); n.start(t);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.001, t + len);
+  g.connect(bus);
+  return [g, t];
+}
+function tone(at, type, f0, f1, vol, len) {
+  if (!actx || !bus || !soundOn) return;
+  const [g, t] = env(at, vol, len), o = actx.createOscillator();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
+  o.connect(g); o.start(t); o.stop(t + len + 0.02);
+}
+function noise(at, freq, q, vol, len) {
+  if (!actx || !bus || !soundOn) return;
+  const [g, t] = env(at, vol, len), n = actx.createBufferSource(), f = actx.createBiquadFilter();
+  f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+  n.buffer = noiseBuf; n.connect(f); f.connect(g); n.start(t, Math.random() * 0.4, len + 0.02);
+}
+const notes = (at, step, type, vol, len, fs) => fs.forEach((f, i) => tone(at + i * step, type, f, f, vol, len));
+const sfx = {
+  slam(big) {                                  // tile crack, wooden body, table boom
+    noise(0.16, 3200, 0.8, 1.3, 0.05);
+    noise(0.16, 900, 1, 0.9, 0.12);
+    tone(0.16, 'triangle', 240, 90, 1, 0.16);
+    tone(0.16, 'sine', 110, 45, big ? 1.4 : 0.9, big ? 0.45 : 0.25);
+    if (big) for (let i = 0; i < 5; i++) noise(0.24 + i * 0.05, 2600 + i * 300, 3, 0.4 - i * 0.06, 0.03);   // the other tiles rattle
+  },
+  knock() {
+    for (const at of [0, 0.17]) { tone(at, 'triangle', 340, 170, 1, 0.12); noise(at, 1100, 2, 0.8, 0.06); }
+  },
+  shuffle() { for (let i = 0; i < 18; i++) noise(i * 0.055 + Math.random() * 0.03, 1800 + Math.random() * 2400, 2.5, 0.35 + Math.random() * 0.4, 0.05); },
+  turn() { notes(0, 0.11, 'sine', 0.45, 0.3, [660, 880]); },
+  win(at) { notes(at, 0.12, 'triangle', 0.6, 0.4, [523, 659, 784, 1047]); },
+  lose(at) { notes(at, 0.18, 'triangle', 0.5, 0.35, [392, 330, 262]); },
+  bruk(at) { noise(at, 500, 0.6, 1.3, 0.5); tone(at, 'sawtooth', 220, 50, 0.6, 0.6); },
+  horn(at) {                                   // dancehall air horn for the match
+    for (const [d, len] of [[0, 0.16], [0.22, 0.16], [0.44, 0.8]]) for (const f of [466, 587, 698]) tone(at + d, 'sawtooth', f, f * 0.97, 0.35, len);
+  },
+};
+
+/* ---------- effects ---------- */
+const calm = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+const fx = { shake: 0, rings: [] };
+const ringGeo = new THREE.RingGeometry(0.82, 1, 48).rotateX(-Math.PI / 2);
+function impact(t, big) {                      // shock ring and a table shake as the tile lands
+  setTimeout(() => {
+    if (!S || calm.matches) return;
+    const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: big ? 0xf6c331 : 0xffe9bd, transparent: true, opacity: 0.8, depthWrite: false }));
+    m.position.set(tiles.get(t).pos.x, 0.05, tiles.get(t).pos.z);
+    scene.add(m); fx.rings.push({ m, age: 0, size: big ? 6 : 3 });
+    fx.shake = big ? 0.5 : 0.2;
+  }, 160);
+}
+function stepFx(dt) {
+  fx.shake = fx.shake < 0.005 ? 0 : fx.shake * Math.exp(-dt * 9);
+  fx.rings = fx.rings.filter(r => {
+    r.age += dt / 0.45;
+    if (r.age >= 1) { scene.remove(r.m); r.m.material.dispose(); return false; }
+    r.m.scale.setScalar(1 + r.size * (1 - (1 - r.age) ** 2)); r.m.material.opacity = 0.8 * (1 - r.age);
+    return true;
+  });
+}
+let boomT = 0;
+function boom(text, tone) {
+  const b = $('boom');
+  b.textContent = text; b.className = tone + ' on';
+  clearTimeout(boomT); boomT = setTimeout(() => b.classList.remove('on'), 1900);
+}
+function confetti(n) {
+  if (calm.matches) return;
+  const box = document.createElement('div'); box.className = 'confetti';
+  for (let i = 0; i < n; i++) {
+    const c = document.createElement('i');
+    c.style.cssText = `left:${Math.random() * 100}%;background:${['#f6c331', '#17a05a', '#f7efd9', '#0c0a08'][i % 4]};animation-delay:${Math.random() * 0.7}s;animation-duration:${1.6 + Math.random() * 1.4}s;--r:${Math.random() * 1400 - 700}deg;--x:${Math.random() * 160 - 80}px`;
+    box.appendChild(c);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 4000);
+}
+function celebrate() {
+  const r = S.res, me = mySeat();
+  const mine = r.w >= 0 && me >= 0 && E.sideOf(S, r.w) === E.sideOf(S, me);
+  if (S.phase === 'match') { boom(r.six ? 'SIX LOVE!' : 'MATCH!', 'gold'); sfx.horn(0.5); if (mine || me < 0) confetti(140); }
+  else if (r.bruk) { boom('GAME BRUK!', 'red'); sfx.bruk(0.4); if (mine) sfx.win(1); }
+  else if (r.k === 'draw') { boom('DRAWN', 'red'); sfx.lose(0.5); }
+  else {
+    boom(r.k === 'block' ? 'BLOCK!' : 'DOMINO!', mine ? 'gold' : 'red');
+    if (mine || me < 0) { sfx.win(0.5); confetti(50); } else sfx.lose(0.5);
   }
 }
-const slam = () => thump(0.16, 190, 0.6, true);
-const knock = () => { thump(0, 320, 0.35, false); thump(0.16, 320, 0.35, false); };
-addEventListener('pointerdown', () => {
-  if (!actx) try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
-  if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
-}, true);
 
 /* ---------- UI ---------- */
 let toastT = 0;
@@ -381,6 +474,8 @@ function render() {
   // lobby card
   if (!$('lobby').hidden) {
     $('lCode').textContent = S.code;
+    $('lNameBox').hidden = !wsOn();
+    if (document.activeElement !== $('lname')) $('lname').value = myName;
     const box = $('lSeats');
     while (box.children.length < 4) box.appendChild(document.createElement('button'));
     [2, 3, 1, 0].forEach((p, i) => {                       // drawn as the table: across, left, right, near
@@ -388,7 +483,7 @@ function render() {
       b.className = (S.mode === 'partner' ? 't' + (p % 2) : '') + (p === me ? ' mine' : '');
       b.textContent = '';
       const a = document.createElement('span'), c = document.createElement('small');
-      a.textContent = S.seats[p] ? seatName(p) : 'Bot · ' + BOTS[p];
+      a.textContent = S.seats[p] ? seatLabel(p) : 'Bot · ' + BOTS[p];
       c.textContent = (S.mode === 'partner' ? (p % 2 ? 'Green team' : 'Gold team') : 'Seat ' + (p + 1)) + (S.seats[p] ? '' : ' — tap to sit');
       b.append(a, c);
     });
@@ -476,9 +571,14 @@ function setState(next) {
   S = next;
   if (S && (!prev || prev.n !== S.n)) {
     const l = S.last;
+    if (!prev && !online && l.k === 'deal') sfx.shuffle();
     if (prev && l.n === S.n) {
-      if (l.k === 'play') slam();
-      if (l.k === 'pass') { knock(); bubble(l.s, 'PASS'); }
+      const ended = S.phase !== 'play';
+      if (l.k === 'deal') sfx.shuffle();
+      if (l.k === 'play') { const big = ended || E.isDouble(l.t); sfx.slam(big); impact(l.t, big); }
+      if (l.k === 'pass') { sfx.knock(); bubble(l.s, 'PASS'); }
+      if (ended && prev.phase === 'play') celebrate();
+      else if (online && S.turn === mySeat() && l.k !== 'deal' && E.legalMoves(S, S.turn).length) setTimeout(() => sfx.turn(), 450);
       if (l.k === 'deal' && S.poseD6 && prev.phase !== 'lobby' && prev.res.bruk) toast('Game bruk — double six poses');
     }
     sel = -1;
@@ -601,6 +701,7 @@ async function initClaude(note) {
     const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
     const uid = db && user ? await user.id() : null;
     if (!uid) return false;
+    $('pname').hidden = true;               // names come from the viewer's profile here
     net = { kind: 'claude', db, user, uid, canWrite: await user.can('data.write') };
     $('bCreate').disabled = net.canWrite === false; $('bJoin').disabled = false;
     note.textContent = net.canWrite === false
@@ -623,10 +724,6 @@ async function initWs(note) {
     }
     net = { kind: 'ws', uid, base: base.replace(/^http/, 'ws'), canWrite: true };
     $('bCreate').disabled = false; $('bJoin').disabled = false;
-    const pn = $('pname');
-    pn.hidden = false;
-    try { pn.value = localStorage.getItem('sixlove.name') || ''; } catch (e) {}
-    pn.addEventListener('input', () => { try { localStorage.setItem('sixlove.name', pn.value); } catch (e) {} });
     note.textContent = 'Online tables are open: start one and send the code or link to anyone.';
     return true;
   } catch (e) { return false; }
@@ -671,7 +768,7 @@ function wsOpen(code, create) {
   const s = new WebSocket(net.base + '/ws/' + code);
   let first = true;
   sock = s;
-  s.onopen = () => s.send(JSON.stringify({ t: 'hello', uid: net.uid, name: $('pname').value.trim(), create: create ? { mode: pick.mode, scoring: pick.scoring } : null }));
+  s.onopen = () => s.send(JSON.stringify({ t: 'hello', uid: net.uid, name: myName.trim(), create: create ? { mode: pick.mode, scoring: pick.scoring } : null }));
   s.onmessage = e => {
     if (sock !== s) return;
     let m;
@@ -790,6 +887,16 @@ function copyLink() {
 }
 
 /* ---------- buttons ---------- */
+$('pname').value = $('lname').value = myName;
+for (const id of ['pname', 'lname']) {
+  $(id).addEventListener('input', () => {
+    myName = $(id).value; dirty = true;
+    try { localStorage.setItem('sixlove.name', myName); } catch (e) {}
+  });
+}
+// The server takes a repeated hello as a rename.
+$('lname').addEventListener('change', () => { if (S && wsOn()) { send({ t: 'hello', uid: net.uid, name: myName.trim() }); render(); } });
+$('lname').addEventListener('keydown', e => { if (e.key === 'Enter') $('lname').blur(); });
 $('bSolo').onclick = startSolo;
 $('bCreate').onclick = createTable;
 $('bJoin').onclick = () => joinTable($('code').value);
@@ -797,7 +904,13 @@ $('code').addEventListener('keydown', e => { if (e.key === 'Enter') joinTable($(
 $('bRules').onclick = $('mRules').onclick = () => { $('rules').hidden = false; $('menu').hidden = true; };
 $('bRulesClose').onclick = () => { $('rules').hidden = true; };
 $('bMenu').onclick = () => { $('menu').hidden = !$('menu').hidden; };
-$('mSound').onclick = () => { soundOn = !soundOn; $('mSound').textContent = 'Sound: ' + (soundOn ? 'on' : 'off'); };
+const paintSound = () => { $('mSound').textContent = 'Sound: ' + (soundOn ? 'on' : 'off'); };
+paintSound();
+$('mSound').onclick = () => {
+  soundOn = !soundOn; paintSound();
+  try { localStorage.setItem('sixlove.sound', soundOn ? 'on' : 'off'); } catch (e) {}
+  if (soundOn) sfx.turn();
+};
 $('mSeats').onclick = () => { seatsPanel = true; $('menu').hidden = true; render(); };
 $('mLeave').onclick = () => { $('menu').hidden = true; leave(); };
 $('bLobbyLeave').onclick = leave;
@@ -837,10 +950,14 @@ function frame(now) {
   }
   const pulse = 0.45 + 0.3 * Math.sin(now / 180);
   markers.L.material.opacity = markers.R.material.opacity = pulse;
+  stepFx(dt);
+  const jx = (Math.random() - 0.5) * fx.shake, jy = (Math.random() - 0.5) * fx.shake;
+  camera.position.x += jx; camera.position.y += jy;
   renderer.render(scene, camera);
+  camera.position.x -= jx; camera.position.y -= jy;
 }
 function loop(now) { frame(now); if (!window.__noLoop) requestAnimationFrame(loop); }
-window.__six = { frame, get S() { return S; }, tap, tiles, camera };
+window.__six = { frame, get S() { return S; }, tap, tiles, camera, sfx, wakeAudio };
 
 /* ---------- boot ---------- */
 function start(saved) {
