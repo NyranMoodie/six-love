@@ -16,6 +16,8 @@ let S = null;                 // current table state (engine fields + seats, hos
 let online = false;
 let net = null;               // {db, user, uid, canWrite}
 let ref = null, unsub = null, wq = Promise.resolve();
+let sock = null, fake = null, retryT = 0;   // WebSocket table server (outside Claude)
+const wsOn = () => online && !!net && net.kind === 'ws';
 let pick = { mode: 'partner', scoring: 'sixlove' };
 let sel = -1;                 // selected tile in my hand
 let seatsPanel = false;       // lobby card opened from the in-game menu
@@ -30,6 +32,7 @@ const seatName = seat => {
   const uid = S.seats[seat];
   if (!uid) return BOTS[seat];
   if (seat === mySeat()) return 'You';
+  if (wsOn()) return (S.names && S.names[seat]) || 'Player ' + (seat + 1);
   return names[uid] || 'Player ' + (seat + 1);
 };
 const sideName = side => {
@@ -353,6 +356,7 @@ const paintLobby = [
 ];
 function setTableType(k, v) {
   if (!S || S.host !== myUid() || S.phase !== 'lobby' || S[k] === v) return;
+  if (wsOn()) { send({ t: 'type', mode: k === 'mode' ? v : S.mode, scoring: k === 'scoring' ? v : S.scoring }); return; }
   const m = E.newMatch(k === 'mode' ? v : S.mode, k === 'scoring' ? v : S.scoring);
   m.n = S.n + 1;
   commit(gamePatch(m));
@@ -373,7 +377,7 @@ function render() {
     return;
   }
   const me = mySeat();
-  if (online) fetchNames();
+  if (online && !wsOn()) fetchNames();
   // lobby card
   if (!$('lobby').hidden) {
     $('lCode').textContent = S.code;
@@ -484,13 +488,14 @@ function setState(next) {
   schedule();
 }
 function act(seat, mv) {
+  if (wsOn()) { if (mv && seat === mySeat()) send({ t: 'play', tile: mv.t, side: mv.side }); return; }
   const ns = mv ? E.play(S, seat, mv.t, mv.side) : E.pass(S, seat);
   if (ns) commit(gamePatch(ns));
 }
 function schedule() {
   clearTimeout(autoT); clearTimeout(nextT);
   const me = mySeat();
-  if (!S || me < 0) return;
+  if (!S || me < 0 || wsOn()) return;      // the table server runs bots and timers itself
   const humans = [0, 1, 2, 3].filter(p => S.seats[p]), rank = humans.indexOf(me), n = S.n;
   if (S.phase === 'over') {            // deal the next game if nobody presses the button
     nextT = setTimeout(() => { if (S && S.n === n && S.phase === 'over') commit(gamePatch(E.deal(S))); }, 14000 + rank * 4000);
@@ -583,21 +588,112 @@ function startSolo() {
 /* ---------- online tables ---------- */
 async function initNet() {
   const note = $('netNote');
+  if (!(await initClaude(note)) && !(await initWs(note))) {
+    note.textContent = 'Online tables are not available in this view — you can still play the bots.';
+  }
+  const m = /^#table-([A-Z]{4})$/.exec(location.hash);
+  if (net && m && !S) joinTable(m[1]);
+}
+// Inside Claude: the page's shared database and the viewer's identity.
+async function initClaude(note) {
   try {
-    if (!window.claude || !window.claude.use) throw 0;
+    if (!window.claude || !window.claude.use) return false;
     const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
     const uid = db && user ? await user.id() : null;
-    if (!uid) throw 0;
-    net = { db, user, uid, canWrite: await user.can('data.write') };
+    if (!uid) return false;
+    net = { kind: 'claude', db, user, uid, canWrite: await user.can('data.write') };
     $('bCreate').disabled = net.canWrite === false; $('bJoin').disabled = false;
     note.textContent = net.canWrite === false
       ? 'You can watch online tables. To play, ask the owner for Contributor access.'
       : 'Online tables work for people this page is shared with as Contributor or above.';
-    const m = /^#table-([A-Z]{4})$/.exec(location.hash);
-    if (m && !S) joinTable(m[1]);
-  } catch (e) {
-    note.textContent = 'Online tables are not available in this view — you can still play the bots.';
+    return true;
+  } catch (e) { return false; }
+}
+// On the open web: the Cloudflare table server in src/worker.js.
+async function initWs(note) {
+  try {
+    const base = (window.SIX_LOVE_SERVER || location.origin).replace(/\/+$/, '');
+    const r = await fetch(base + '/api/ping', { cache: 'no-store' });
+    if (!r.ok || (await r.text()) !== 'six-love') return false;
+    let uid = '';
+    try { uid = localStorage.getItem('sixlove.uid') || ''; } catch (e) {}
+    if (uid.length < 8) {
+      uid = window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'p' + Date.now() + String(Math.random()).slice(2);
+      try { localStorage.setItem('sixlove.uid', uid); } catch (e) {}
+    }
+    net = { kind: 'ws', uid, base: base.replace(/^http/, 'ws'), canWrite: true };
+    $('bCreate').disabled = false; $('bJoin').disabled = false;
+    const pn = $('pname');
+    pn.hidden = false;
+    try { pn.value = localStorage.getItem('sixlove.name') || ''; } catch (e) {}
+    pn.addEventListener('input', () => { try { localStorage.setItem('sixlove.name', pn.value); } catch (e) {} });
+    note.textContent = 'Online tables are open: start one and send the code or link to anyone.';
+    return true;
+  } catch (e) { return false; }
+}
+function send(o) {
+  if (sock && sock.readyState === 1) sock.send(JSON.stringify(o));
+  else toast('Not connected to the table — one moment');
+}
+// The server only sends my hand. Give every other seat stand-in tiles so the table still shows them.
+function hydrate(s) {
+  if (s.phase !== 'play') { fake = null; return s; }
+  const me = s.seats.indexOf(net.uid), others = [0, 1, 2, 3].filter(p => p !== me);
+  const gone = new Set([s.first, ...s.L.map(c => Math.floor(c / 10)), ...s.R.map(c => Math.floor(c / 10)), ...(me >= 0 ? s.hands['h' + me] : [])]);
+  fake = fake || { h0: [], h1: [], h2: [], h3: [] };
+  const l = s.last;
+  if (l.k === 'play' && l.s !== me) {          // make the played tile leave from the seat that played it
+    const q = others.find(p => fake['h' + p].includes(l.t)), z = fake['h' + l.s][0];
+    if (q !== undefined && q !== l.s && z !== undefined) {
+      fake['h' + q][fake['h' + q].indexOf(l.t)] = z;
+      fake['h' + l.s].shift();
+      const a = tiles.get(l.t).mesh, b = tiles.get(z).mesh, p0 = a.position.clone(), q0 = a.quaternion.clone();
+      a.position.copy(b.position); a.quaternion.copy(b.quaternion); b.position.copy(p0); b.quaternion.copy(q0);
+    }
   }
+  const used = new Set();
+  for (const p of others) {
+    fake['h' + p] = fake['h' + p].filter(t => !gone.has(t) && !used.has(t)).slice(0, s.hc[p]);
+    fake['h' + p].forEach(t => used.add(t));
+  }
+  if (me >= 0) fake['h' + me] = [];
+  const pool = E.ALL.filter(t => !gone.has(t) && !used.has(t));
+  for (const p of others) {
+    while (fake['h' + p].length < s.hc[p] && pool.length) fake['h' + p].push(pool.shift());
+    s.hands['h' + p] = fake['h' + p].slice();
+  }
+  return s;
+}
+function wsOpen(code, create) {
+  clearTimeout(retryT);
+  if (sock) { const old = sock; sock = null; try { old.close(); } catch (e) {} }
+  online = true;
+  const s = new WebSocket(net.base + '/ws/' + code);
+  let first = true;
+  sock = s;
+  s.onopen = () => s.send(JSON.stringify({ t: 'hello', uid: net.uid, name: $('pname').value.trim(), create: create ? { mode: pick.mode, scoring: pick.scoring } : null }));
+  s.onmessage = e => {
+    if (sock !== s) return;
+    let m;
+    try { m = JSON.parse(e.data); } catch (err) { return; }
+    if (m.t === 'state') {
+      if (first) {
+        first = false;
+        try { location.hash = 'table-' + code; } catch (err) {}
+        if (!S) seatsPanel = m.s.phase !== 'lobby' && !m.s.seats.includes(net.uid);
+      }
+      setState(hydrate(m.s));
+    } else if (m.t === 'err') {
+      toast(m.m);
+      if (m.fatal) { sock = null; online = false; fake = null; S = null; render(); }
+    }
+  };
+  s.onclose = () => {
+    if (sock !== s) return;
+    sock = null;
+    if (S) { toast('Connection dropped — reconnecting'); retryT = setTimeout(() => { if (online && !sock) wsOpen(code, false); }, 2000); }
+    else { online = false; toast('Could not reach the table'); }
+  };
 }
 function fetchNames() {
   const need = S.seats.filter(u => u && u !== net.uid && !(u in names));
@@ -624,6 +720,13 @@ function watch(code) {
 }
 async function createTable() {
   if (!net) return;
+  if (net.kind === 'ws') {
+    const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    let code = '';
+    for (let i = 0; i < 4; i++) code += A[Math.floor(Math.random() * A.length)];
+    wsOpen(code, true);
+    return;
+  }
   $('bCreate').disabled = true;
   try {
     const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -639,6 +742,7 @@ async function joinTable(code) {
   if (!net) return;
   code = (code || '').toUpperCase().replace(/[^A-Z]/g, '');
   if (code.length !== 4) { toast('Enter the four-letter table code'); return; }
+  if (net.kind === 'ws') { wsOpen(code, false); return; }
   try {
     const snap = await net.db.doc('tables/' + code).get();
     if (!snap.exists) { toast('No table with code ' + code); return; }
@@ -648,6 +752,7 @@ async function joinTable(code) {
 }
 // Sitting down is a race between players, so it goes through a short lease.
 function changeSeat(to) {
+  if (wsOn()) { if (to >= 0) send({ t: 'sit', seat: to }); return Promise.resolve(); }
   const r = ref, uid = net.uid;
   wq = wq.then(async () => {
     const lease = await r.acquire({ holder: uid, ttlMs: 4000 });
@@ -664,8 +769,13 @@ function changeSeat(to) {
   return wq;
 }
 async function leave() {
-  clearTimeout(autoT); clearTimeout(nextT);
-  if (online && ref) {
+  clearTimeout(autoT); clearTimeout(nextT); clearTimeout(retryT);
+  if (wsOn()) {
+    const old = sock;
+    sock = null; fake = null;
+    if (old) { try { old.send(JSON.stringify({ t: 'leave' })); } catch (e) {} setTimeout(() => { try { old.close(); } catch (e) {} }, 400); }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+  } else if (online && ref) {
     if (mySeat() >= 0 && net.canWrite !== false) await changeSeat(-1);
     if (unsub) unsub();
     unsub = null; ref = null;
@@ -701,10 +811,12 @@ $('lSeats').addEventListener('click', e => {
 });
 $('bStart').onclick = () => {
   if (S.phase !== 'lobby') { seatsPanel = false; render(); return; }
-  if (S.host === myUid()) commit(gamePatch(E.deal(S)));
+  if (S.host !== myUid()) return;
+  if (wsOn()) send({ t: 'start' }); else commit(gamePatch(E.deal(S)));
 };
 $('bNext').onclick = () => {
   if (!S || mySeat() < 0) return;
+  if (wsOn()) { send({ t: 'next' }); return; }
   if (S.phase === 'over') commit(gamePatch(E.deal(S)));
   else if (S.phase === 'match') commit(gamePatch(E.deal(E.rematch(S))));
 };
@@ -736,7 +848,7 @@ function start(saved) {
   computeTargets();
   for (const tl of tiles.values()) { tl.mesh.position.copy(tl.pos); tl.mesh.quaternion.copy(tl.quat); }
   if (saved && saved.solo) { online = false; setState(saved.solo); } else render();
-  initNet().then(() => { if (saved && saved.code && net && !S) joinTable(saved.code); });
+  initNet().then(() => { if (saved && saved.code && net && !S && !sock) joinTable(saved.code); });
   requestAnimationFrame(loop);
 }
 const hot = window.claude && window.claude.hot;

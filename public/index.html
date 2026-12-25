@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Six Love — Jamaican Dominoes</title>
+<meta name="claude:search" content="Six Love is a 3D dominoes game played by Jamaican rules, built with three.js. Four players sit at a wooden table and play partner or cut-throat, with six-love or first-to-six scoring, against bots or with other people at an online table joined by a four-letter code. Also called Jamaican dominoes, bones, a multiplayer domino game.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Archivo:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#f7efd9;--dim:#b9ac8d;--bg:#120d08;--card:#1d150d;--line:#3b2d1c;--gold:#f6c331;--green:#17a05a;--red:#e2533a;--handh:120px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.4 Archivo,system-ui,sans-serif;overscroll-behavior:none}
+button,input{font:inherit;color:inherit}
+h1,h2,.disp{font-family:"Archivo Black",Archivo,sans-serif;letter-spacing:.01em;margin:0}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#top{position:fixed;top:0;left:0;right:0;display:flex;gap:8px;align-items:center;padding:8px 10px;pointer-events:none}
+#top>*{pointer-events:auto}
+#scores{display:flex;gap:6px;flex-wrap:wrap;flex:1;min-width:0}
+.chip{background:rgba(18,13,8,.78);border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-weight:700;font-size:13px;white-space:nowrap;display:flex;gap:7px;align-items:center}
+.chip b{font-family:"Archivo Black";font-size:16px;color:var(--gold)}
+.chip.t1 b{color:#5fd596}
+.chip.lead{border-color:var(--gold)}
+#mode{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
+.ib{background:rgba(18,13,8,.78);border:1px solid var(--line);border-radius:10px;height:36px;min-width:36px;padding:0 10px;font-weight:700;cursor:pointer}
+#menu{position:fixed;top:50px;right:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px;display:grid;gap:2px;min-width:170px;z-index:6}
+#menu button{background:none;border:0;text-align:left;padding:10px 12px;border-radius:8px;cursor:pointer}
+#menu button:hover{background:#2a1f13}
+</style>
+<canvas id="c"></canvas>
+<div id="top" hidden>
+  <div id="scores"></div>
+  <span id="mode"></span>
+  <button class="ib" id="bCode" hidden title="Copy table link"></button>
+  <button class="ib" id="bMenu" aria-label="Menu">☰</button>
+</div>
+<div id="menu" hidden>
+  <button id="mSeats">Seats &amp; players</button>
+  <button id="mRules">Rules</button>
+  <button id="mSound">Sound: on</button>
+  <button id="mLeave">Leave table</button>
+</div>
+
+<style>
+.seat{position:fixed;transform:translate(-50%,-50%);display:flex;align-items:center;gap:6px;background:rgba(18,13,8,.8);border:1.5px solid var(--line);border-radius:999px;padding:3px 10px 3px 3px;font-size:12px;font-weight:700;pointer-events:none;white-space:nowrap;transition:border-color .2s,box-shadow .2s}
+.seat .av{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--gold);color:#1b1206;font-family:"Archivo Black";font-size:12px}
+.seat.t1 .av{background:var(--green);color:#fff}
+.seat .ct{color:var(--dim);font-weight:600}
+.seat.turn{border-color:var(--gold);box-shadow:0 0 0 3px rgba(246,195,49,.25)}
+.seat.me{left:12px!important;top:auto!important;bottom:calc(var(--handh) + 12px);transform:none}
+.seat .bub{position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%) scale(.6);background:var(--red);color:#fff;padding:3px 10px;border-radius:8px;font-family:"Archivo Black";font-size:13px;opacity:0;transition:.18s}
+.seat .bub.on{opacity:1;transform:translateX(-50%) scale(1)}
+#status{position:fixed;left:0;right:0;bottom:calc(var(--handh) + 12px);display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;padding:0 12px}
+#statusText{background:rgba(18,13,8,.8);border:1px solid var(--line);padding:5px 14px;border-radius:999px;font-weight:700;font-size:13px}
+#statusText.mine{background:var(--gold);color:#1b1206;border-color:var(--gold)}
+#sides{display:flex;gap:10px;pointer-events:auto}
+#sides button{background:var(--gold);color:#1b1206;border:0;border-radius:12px;padding:11px 18px;font-family:"Archivo Black";font-size:15px;cursor:pointer}
+#toast{position:fixed;left:50%;top:58px;transform:translateX(-50%);background:var(--card);border:1px solid var(--gold);padding:8px 16px;border-radius:10px;font-weight:700;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90vw;text-align:center;z-index:9}
+#toast.on{opacity:1}
+</style>
+<div id="seats"></div>
+<div id="status" hidden><div id="sides" hidden><button id="bL"></button><button id="bR"></button></div><div id="statusText"></div></div>
+<div id="toast" role="status"></div>
+
+<style>
+.ov{position:fixed;inset:0;display:grid;place-items:center;padding:16px;background:rgba(10,7,4,.72);overflow:auto;z-index:5}
+.ov.soft{background:none;pointer-events:none;place-items:start center;padding-top:96px}
+.ov.soft .card{width:min(330px,100%);padding:14px 16px;gap:8px}
+.ov.soft h2{font-size:20px}
+.ov.soft .btn{padding:10px}
+.ov.soft .card{pointer-events:auto}
+.card{width:min(420px,100%);background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px 20px;display:grid;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.kicker{margin:0;color:var(--gold);font-weight:700;text-transform:uppercase;letter-spacing:.14em;font-size:11px}
+h1{font-size:44px;line-height:1}
+h2{font-size:24px;line-height:1.1}
+.sub{margin:0;color:var(--dim)}
+.flag{height:5px;border-radius:3px;background:linear-gradient(90deg,var(--green) 0 33%,var(--gold) 33% 66%,#0c0a08 66%)}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.seg button{background:#140e08;border:1.5px solid var(--line);border-radius:10px;padding:10px 6px;font-weight:700;cursor:pointer}
+.seg button[aria-pressed=true]{border-color:var(--gold);background:#2b2110;color:var(--gold)}
+.seg button:disabled{opacity:.55;cursor:default}
+.lab{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--dim);font-weight:700;margin-bottom:-8px}
+.btn{background:var(--gold);color:#1b1206;border:0;border-radius:12px;padding:13px;font-family:"Archivo Black";font-size:16px;cursor:pointer}
+.btn.alt{background:none;color:var(--ink);border:1.5px solid var(--line);font-family:Archivo,system-ui,sans-serif;font-weight:700}
+.btn:disabled{opacity:.45;cursor:default}
+.join{display:grid;grid-template-columns:1fr auto;gap:8px}
+.join input{background:#140e08;border:1.5px solid var(--line);border-radius:12px;padding:12px;text-transform:uppercase;letter-spacing:.3em;font-weight:700;text-align:center;min-width:0}
+.pname{background:#140e08;border:1.5px solid var(--line);border-radius:12px;padding:12px;font-weight:700;min-width:0;width:100%}
+.note{margin:0;color:var(--dim);font-size:13px}
+.link{background:none;border:0;color:var(--gold);text-decoration:underline;cursor:pointer;padding:4px;justify-self:start}
+.tbl{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tbl button{background:#140e08;border:1.5px solid var(--line);border-radius:12px;padding:10px;text-align:left;cursor:pointer;display:grid;gap:2px}
+.tbl button small{color:var(--dim);font-weight:600}
+.tbl button.t0{border-left:4px solid var(--gold)}.tbl button.t1{border-left:4px solid var(--green)}
+.tbl button.mine{background:#2b2110}
+.rules{max-height:60vh;overflow:auto;display:grid;gap:10px;color:#e6dcc3}
+.rules h3{margin:6px 0 0;font-size:13px;color:var(--gold);text-transform:uppercase;letter-spacing:.08em}
+.rules p{margin:0}
+</style>
+
+<section id="home" class="ov">
+  <div class="card">
+    <div class="flag"></div>
+    <p class="kicker">Jamaican dominoes</p>
+    <h1>Six Love</h1>
+    <p class="sub">Four at the table. Double six poses. No drawing — if you can't play, you pass.</p>
+    <div class="lab">Game</div>
+    <div class="seg" id="segMode"><button data-v="partner">Partner</button><button data-v="cut">Cut-throat</button></div>
+    <div class="lab">Scoring</div>
+    <div class="seg" id="segScore"><button data-v="sixlove">Six love</button><button data-v="straight">First to six</button></div>
+    <p class="note" id="typeNote"></p>
+    <button class="btn" id="bSolo">Play against bots</button>
+    <input class="pname" id="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" aria-label="Your name" hidden>
+    <button class="btn alt" id="bCreate" disabled>Start an online table</button>
+    <div class="join"><input id="code" maxlength="4" placeholder="CODE" autocomplete="off" aria-label="Table code"><button class="btn alt" id="bJoin" disabled>Join</button></div>
+    <p class="note" id="netNote">Checking whether online tables are available…</p>
+    <button class="link" id="bRules">How the Jamaican rules work</button>
+  </div>
+</section>
+
+<section id="lobby" class="ov" hidden>
+  <div class="card">
+    <p class="kicker">Online table</p>
+    <h2>Table <span id="lCode"></span></h2>
+    <p class="note">Share the code or the table link. Empty seats are played by bots. Tap a seat to sit there.</p>
+    <div class="tbl" id="lSeats"></div>
+    <div class="seg" id="lMode"><button data-v="partner">Partner</button><button data-v="cut">Cut-throat</button></div>
+    <div class="seg" id="lScore"><button data-v="sixlove">Six love</button><button data-v="straight">First to six</button></div>
+    <p class="note" id="lNote"></p>
+    <button class="btn" id="bStart">Deal the first game</button>
+    <button class="btn alt" id="bCopy">Copy table link</button>
+    <button class="btn alt" id="bLobbyLeave">Leave table</button>
+  </div>
+</section>
+
+<section id="over" class="ov soft" hidden>
+  <div class="card">
+    <p class="kicker" id="oKick"></p>
+    <h2 id="oTitle"></h2>
+    <p class="sub" id="oSub"></p>
+    <button class="btn" id="bNext"></button>
+  </div>
+</section>
+
+<section id="rules" class="ov" hidden>
+  <div class="card">
+    <h2>Jamaican rules</h2>
+    <div class="rules">
+      <h3>The play</h3>
+      <p>Double-six set, four players, seven tiles each, play runs anticlockwise (to your right). Match either open end of the line. There is no boneyard: if you can't play, you pass.</p>
+      <h3>The pose</h3>
+      <p>Whoever holds double six poses it in the first game, after a drawn game, and whenever the score goes back to love. Otherwise the winner of the last game poses any tile.</p>
+      <h3>Winning a game</h3>
+      <p>First player to play their last tile wins. If the game blocks, everyone counts their pips and the lowest count wins. If the lowest count is tied between opponents, the game is drawn.</p>
+      <h3>Partner</h3>
+      <p>You and the player across from you against the other two. A win by either partner scores one game for the team.</p>
+      <h3>Cut-throat</h3>
+      <p>Every player for themselves.</p>
+      <h3>Six love</h3>
+      <p>Win six games before the other side wins any. In partner, when the side at love wins a game, the game "bruk" and the score goes back to love all. In cut-throat, the score goes back to love once every player has won a game.</p>
+      <h3>First to six</h3>
+      <p>Plain race: first side to six games takes the match. Shutting everyone else out is still a six love.</p>
+    </div>
+    <button class="btn" id="bRulesClose">Close</button>
+  </div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// Leave empty when the page is served by the Worker. Set it to the Worker URL to use that table server from another host.
+window.SIX_LOVE_SERVER = "";
+</script>
+<script src="engine.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

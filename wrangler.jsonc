@@ -1,0 +1,9 @@
+{
+  // Cloudflare Worker: serves the game from ./public and runs one Durable Object per table.
+  "name": "six-love",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-06-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "durable_objects": { "bindings": [{ "name": "TABLES", "class_name": "Table" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Table"] }]
+}
