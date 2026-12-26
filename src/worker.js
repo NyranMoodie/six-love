@@ -3,6 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import E from '../public/engine.js';
 
+const NONE = ['', '', '', ''];
 const GAME_KEYS = ['v', 'mode', 'scoring', 'phase', 'n', 'game', 'hands', 'first', 'L', 'R', 'turn', 'poseD6', 'scores', 'last', 'res', 'champ'];
 const MODES = ['partner', 'cut'], SCORINGS = ['sixlove', 'straight'];
 const BOT_MS = 1000, PASS_MS = 1400, AWAY_MS = 75000, NEXT_MS = 15000;
@@ -64,6 +65,9 @@ export class Table extends DurableObject {
     for (const k of GAME_KEYS) v[k] = s[k];
     v.code = s.code;
     v.pub = !!s.pub;
+    const next = s.next || NONE;                 // seats promised to people waiting for this game to end
+    v.next = next.map((p, i) => (p === pid ? p : p ? 'x' + i : ''));
+    v.nextNames = next.map(p => (p ? s.names[p] || '' : ''));
     v.seats = s.seats.map((p, i) => (p === pid ? p : p ? 'x' + i : ''));
     v.host = s.host === pid ? pid : 'x';
     v.names = s.seats.map(p => (p ? s.names[p] || '' : ''));
@@ -82,6 +86,7 @@ export class Table extends DurableObject {
   async commit(next) {
     if (next) this.s = Object.assign({}, this.s, next);
     if (next && next.last.k === 'deal') this.s.left = {};      // new hands: anyone may sit anywhere again
+    this.seatWaiting();
     await this.ctx.storage.put('s', this.s);
     for (const ws of this.players()) {
       try { ws.send(JSON.stringify({ t: 'state', s: this.view(ws.deserializeAttachment().pid) })); } catch (e) {}
@@ -90,11 +95,25 @@ export class Table extends DurableObject {
     await this.publish();
   }
 
+  // The game is over, so hands are face up: people who were waiting can sit down now.
+  seatWaiting() {
+    const s = this.s;
+    if (!s || s.phase === 'play' || !s.next || !s.next.some(Boolean)) return;
+    const here = new Set(this.players().map(ws => ws.deserializeAttachment().pid));
+    s.next.forEach((pid, i) => {
+      if (!pid || !here.has(pid) || s.seats.includes(pid)) return;
+      const to = s.seats[i] ? s.seats.indexOf('') : i;
+      if (to >= 0) s.seats[to] = pid;
+    });
+    s.next = NONE.slice();
+    if (!s.seats.includes(s.host)) s.host = s.seats.find(Boolean) || '';
+  }
+
   // Keep the public lobby in step: listed while public, somebody is here and a seat is free.
   async publish() {
     const s = this.s;
     if (!s || (!s.pub && !this.listed)) return;
-    const people = s.seats.filter(Boolean).length;
+    const people = s.seats.filter(Boolean).length + (s.next || NONE).filter(Boolean).length;
     const entry = s.pub && people < 4 && this.players().length
       ? { code: s.code, host: s.names[s.host] || 'Player', mode: s.mode, scoring: s.scoring, people, playing: s.phase !== 'lobby' } : null;
     const key = JSON.stringify(entry);
@@ -151,6 +170,11 @@ export class Table extends DurableObject {
         const scoring = SCORINGS.includes(m.create.scoring) ? m.create.scoring : 'sixlove';
         s = this.s = Object.assign(E.newMatch(mode, scoring), { code: att.code, seats: [pid, '', '', ''], host: pid, names: {}, pub: m.create.pub === true });
       }
+      if ((s.ban || []).includes(pid)) {
+        ws.send(JSON.stringify({ t: 'err', fatal: true, m: 'The host removed you from this table' }));
+        ws.close(1000, 'removed');
+        return;
+      }
       s.names[pid] = name;
       ws.serializeAttachment({ code: att.code, pid });
       return this.commit();
@@ -163,10 +187,17 @@ export class Table extends DurableObject {
     if (m.t === 'sit') {
       const to = m.seat | 0;
       if (to < 0 || to > 3 || (s.seats[to] && s.seats[to] !== pid)) return;
-      // Sitting down shows that seat's hand, so a player gets one seat per deal, even after leaving.
+      // Sitting down shows that seat's hand. So during a game a player keeps the seat they
+      // were dealt, even after leaving, and anybody new waits until the game ends.
       if (s.phase === 'play') {
         const held = seat >= 0 ? seat : (s.left || {})[pid];
-        if (held !== undefined && held !== to) {
+        if (held === undefined) {
+          const next = (s.next || NONE).slice();
+          if (next[to] && next[to] !== pid) return;
+          s.next = next.map((p, i) => (i === to ? pid : p === pid ? '' : p));
+          return this.commit();
+        }
+        if (held !== to) {
           ws.send(JSON.stringify({ t: 'err', m: 'You can change seats after this game' }));
           return;
         }
@@ -179,11 +210,30 @@ export class Table extends DurableObject {
     if (m.t === 'leave') {
       if (seat >= 0 && s.phase === 'play') s.left = Object.assign({}, s.left, { [pid]: seat });
       if (seat >= 0) s.seats[seat] = '';
+      if (s.next) s.next = s.next.map(p => (p === pid ? '' : p));
       if (s.host === pid) s.host = s.seats.find(Boolean) || '';
       ws.serializeAttachment({ code: att.code, pid: '' });
       await this.commit();
       ws.close(1000, 'left');
       return;
+    }
+    if (m.t === 'kick') {
+      const at = m.seat | 0;
+      if (s.host !== pid || at < 0 || at > 3) return;
+      const who = m.waiting ? (s.next || NONE)[at] : s.seats[at];
+      if (!who || who === pid || (s.names[who] || '') !== m.name) return;      // the seat changed hands meanwhile
+      s.seats = s.seats.map(p => (p === who ? '' : p));
+      s.next = (s.next || NONE).map(p => (p === who ? '' : p));
+      s.ban = [...(s.ban || []), who].slice(-100);
+      for (const other of this.players()) {
+        if (other.deserializeAttachment().pid !== who) continue;
+        other.serializeAttachment({ code: att.code, pid: '' });
+        try {
+          other.send(JSON.stringify({ t: 'err', fatal: true, m: 'The host removed you from this table' }));
+          other.close(1000, 'removed');
+        } catch (e) {}
+      }
+      return this.commit();
     }
     if (m.t === 'type') {
       if (s.host !== pid || s.phase !== 'lobby') return;

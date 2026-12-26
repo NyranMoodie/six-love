@@ -104,6 +104,8 @@ h2{font-size:24px;line-height:1.1}
 .note{margin:0;color:var(--dim);font-size:13px}
 .link{background:none;border:0;color:var(--gold);text-decoration:underline;cursor:pointer;padding:4px;justify-self:start}
 .tbl{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#lKick{display:flex;flex-wrap:wrap;gap:2px 12px}
+#lKick:empty{display:none}
 .tbl.one{grid-template-columns:1fr;max-height:46vh;overflow:auto}
 .tbl button{background:#140e08;border:1.5px solid var(--line);border-radius:12px;padding:10px;text-align:left;cursor:pointer;display:grid;gap:2px}
 .tbl button small{color:var(--dim);font-weight:600}
@@ -145,6 +147,7 @@ h2{font-size:24px;line-height:1.1}
     <p class="note">Share the code or the table link. Empty seats are played by bots. Tap a seat to sit there.</p>
     <div id="lNameBox"><input class="pname" id="lname" maxlength="16" placeholder="Type your name" autocomplete="nickname" aria-label="Your name"></div>
     <div class="tbl" id="lSeats"></div>
+    <div id="lKick"></div>
     <div class="seg" id="lMode"><button data-v="partner">Partner</button><button data-v="cut">Cut-throat</button></div>
     <div class="seg" id="lScore"><button data-v="sixlove">Six love</button><button data-v="straight">First to six</button></div>
     <div class="seg" id="lPub"><button data-v="no">Private</button><button data-v="yes">Public</button></div>

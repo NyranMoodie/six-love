@@ -19,6 +19,7 @@ let ref = null, unsub = null, wq = Promise.resolve();
 let sock = null, fake = null, retryT = 0;   // WebSocket table server (outside Claude)
 const wsOn = () => online && !!net && net.kind === 'ws';
 let pick = { mode: 'partner', scoring: 'sixlove', pub: 'no' };
+let kickArm = '';             // the Remove button that was tapped once
 let autoSit = false;          // joined from the public list: take the first free seat
 let sel = -1;                 // selected tile in my hand
 let seatsPanel = false;       // lobby card opened from the in-game menu
@@ -524,6 +525,25 @@ function setTableType(k, v) {
   commit(gamePatch(m));
 }
 
+// Host only: one Remove button per other person, with a second tap to confirm.
+function paintKick(host) {
+  const box = $('lKick'); box.textContent = '';
+  if (!host || !wsOn()) return;
+  for (let p = 0; p < 4; p++) for (const waiting of [false, true]) {
+    const uid = waiting ? S.next && S.next[p] : S.seats[p];
+    if (!uid || uid === myUid()) continue;
+    const name = (waiting ? S.nextNames : S.names)[p], key = p + '|' + waiting + '|' + name;
+    const b = document.createElement('button');
+    b.className = 'link';
+    b.textContent = kickArm === key ? 'Tap again to remove ' + name : 'Remove ' + name;
+    b.onclick = () => {
+      if (kickArm === key) { kickArm = ''; send({ t: 'kick', seat: p, waiting, name }); }
+      else { kickArm = key; setTimeout(() => { if (kickArm === key) { kickArm = ''; render(); } }, 4000); }
+      render();
+    };
+    box.appendChild(b);
+  }
+}
 function render() {
   dirty = true;
   const inGame = S && S.phase !== 'lobby';
@@ -543,7 +563,7 @@ function render() {
   // lobby card
   if (!$('lobby').hidden) {
     $('lCode').textContent = S.code;
-    $('lNameBox').hidden = $('lPub').hidden = !wsOn();
+    $('lKick').hidden = $('lNameBox').hidden = $('lPub').hidden = !wsOn();
     if (document.activeElement !== $('lname')) $('lname').value = myName;
     const box = $('lSeats');
     while (box.children.length < 4) box.appendChild(document.createElement('button'));
@@ -552,14 +572,16 @@ function render() {
       b.className = (S.mode === 'partner' ? 't' + (p % 2) : '') + (p === me ? ' mine' : '');
       b.textContent = '';
       const a = document.createElement('span'), c = document.createElement('small');
-      a.textContent = S.seats[p] ? seatLabel(p) : 'Bot · ' + BOTS[p];
-      c.textContent = (S.mode === 'partner' ? (p % 2 ? 'Green team' : 'Gold team') : 'Seat ' + (p + 1)) + (S.seats[p] ? '' : ' — tap to sit');
+      const wait = !S.seats[p] && S.next && S.next[p];
+      a.textContent = S.seats[p] ? seatLabel(p) : wait ? (wait === myUid() ? 'You' : S.nextNames[p] || 'Player') : 'Bot · ' + BOTS[p];
+      c.textContent = (S.mode === 'partner' ? (p % 2 ? 'Green team' : 'Gold team') : 'Seat ' + (p + 1)) + (S.seats[p] ? '' : wait ? ' — joins next game' : ' — tap to sit');
       b.append(a, c);
     });
     paintLobby.forEach(f => f());
     const host = S.host === myUid();
     for (const b of [...$('lMode').children, ...$('lScore').children]) b.disabled = !host || S.phase !== 'lobby';
     for (const b of $('lPub').children) b.disabled = !host;
+    paintKick(host);
     $('lNote').textContent = TYPE_NOTES[S.mode + '|' + S.scoring];
     const start = $('bStart');
     if (S.phase === 'lobby') { start.textContent = host ? 'Deal the first game' : 'Waiting for the host to deal'; start.disabled = !host; }
@@ -598,7 +620,7 @@ function render() {
         } else st.textContent = 'Your play';
       }
     } else st.textContent = seatName(S.turn) + (S.seats[S.turn] ? ' to play' : ' thinking…');
-    if (me < 0) st.textContent += ' · you are watching';
+    if (me < 0) st.textContent += S.next && S.next.includes(myUid()) ? ' · you join when this game ends' : ' · you are watching';
   } else st.textContent = S.phase === 'match' ? 'Match over' : 'Game over';
   // result card
   const ov = $('over');
@@ -876,7 +898,7 @@ function wsOpen(code, create) {
       if (first) {
         first = false;
         try { location.hash = 'table-' + code; } catch (err) {}
-        const free = m.s.seats.indexOf('');
+        const free = m.s.seats.findIndex((p, i) => !p && !(m.s.next && m.s.next[i]));
         if (autoSit && !m.s.seats.includes(net.uid) && free >= 0) send({ t: 'sit', seat: free });
         else autoSit = false;
         if (!S && !autoSit) seatsPanel = m.s.phase !== 'lobby' && !m.s.seats.includes(net.uid);
@@ -884,7 +906,11 @@ function wsOpen(code, create) {
       setState(hydrate(m.s));
     } else if (m.t === 'err') {
       toast(m.m);
-      if (m.fatal) { autoSit = false; sock = null; online = false; fake = null; S = null; render(); }
+      if (m.fatal) {
+        autoSit = false; seatsPanel = false; sel = -1; sock = null; online = false; fake = null; S = null;
+        try { history.replaceState(null, '', location.pathname + location.search); } catch (err) {}
+        render(); loadTables();
+      }
     }
   };
   s.onclose = () => {
@@ -1029,6 +1055,7 @@ $('lSeats').addEventListener('click', e => {
   if (!b || !S) return;
   const p = +b.dataset.seat;
   if (S.seats[p] && S.seats[p] !== net.uid) { toast('That seat is taken'); return; }
+  if (S.next && S.next[p] && S.next[p] !== net.uid) { toast('Somebody is already waiting for that seat'); return; }
   if (S.seats[p] !== net.uid) changeSeat(p);
 });
 $('bStart').onclick = () => {
