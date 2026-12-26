@@ -6,12 +6,17 @@ import E from '../public/engine.js';
 const GAME_KEYS = ['v', 'mode', 'scoring', 'phase', 'n', 'game', 'hands', 'first', 'L', 'R', 'turn', 'poseD6', 'scores', 'last', 'res', 'champ'];
 const MODES = ['partner', 'cut'], SCORINGS = ['sixlove', 'straight'];
 const BOT_MS = 1000, PASS_MS = 1400, AWAY_MS = 75000, NEXT_MS = 15000;
+const LIST_MS = 10 * 60000, STALE_MS = 25 * 60000;      // public tables re-list themselves; silent ones drop off
 
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname === '/api/ping') {
       return new Response('six-love', { headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' } });
+    }
+    if (url.pathname === '/api/tables') {
+      const list = await lobby(env).list();
+      return Response.json(list, { headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' } });
     }
     const m = /^\/ws\/([A-Z]{4})$/.exec(url.pathname);
     if (m) {
@@ -21,6 +26,23 @@ export default {
     return env.ASSETS.fetch(req);
   },
 };
+
+const lobby = env => env.LOBBY.get(env.LOBBY.idFromName('main'));
+
+// The public lobby: one object holding a short listing for each open public table.
+export class Lobby extends DurableObject {
+  async put(t) { await this.ctx.storage.put('t:' + t.code, Object.assign({}, t, { ts: Date.now() })); }
+  async drop(code) { await this.ctx.storage.delete('t:' + code); }
+  async list() {
+    const out = [], old = [], now = Date.now();
+    for (const [k, t] of await this.ctx.storage.list({ prefix: 't:' })) {
+      if (now - t.ts > STALE_MS) old.push(k); else out.push(t);
+    }
+    for (const k of old) await this.ctx.storage.delete(k);
+    // Tables still waiting to start come first, then the newest.
+    return out.sort((a, b) => a.playing - b.playing || b.ts - a.ts).slice(0, 50).map(({ ts, ...t }) => t);
+  }
+}
 
 export class Table extends DurableObject {
   async fetch(req) {
@@ -41,6 +63,7 @@ export class Table extends DurableObject {
     const s = this.s, v = {};
     for (const k of GAME_KEYS) v[k] = s[k];
     v.code = s.code;
+    v.pub = !!s.pub;
     v.seats = s.seats.map((p, i) => (p === pid ? p : p ? 'x' + i : ''));
     v.host = s.host === pid ? pid : 'x';
     v.names = s.seats.map(p => (p ? s.names[p] || '' : ''));
@@ -64,6 +87,22 @@ export class Table extends DurableObject {
       try { ws.send(JSON.stringify({ t: 'state', s: this.view(ws.deserializeAttachment().pid) })); } catch (e) {}
     }
     await this.arm();
+    await this.publish();
+  }
+
+  // Keep the public lobby in step: listed while public, somebody is here and a seat is free.
+  async publish() {
+    const s = this.s;
+    if (!s || (!s.pub && !this.listed)) return;
+    const people = s.seats.filter(Boolean).length;
+    const entry = s.pub && people < 4 && this.players().length
+      ? { code: s.code, host: s.names[s.host] || 'Player', mode: s.mode, scoring: s.scoring, people, playing: s.phase !== 'lobby' } : null;
+    const key = JSON.stringify(entry);
+    if (key === this.listed && Date.now() - this.listedAt < LIST_MS / 2) return;
+    try {
+      if (entry) await lobby(this.env).put(entry); else await lobby(this.env).drop(s.code);
+      this.listed = key; this.listedAt = Date.now();
+    } catch (e) {}                                 // a lobby hiccup must never stop the game
   }
 
   // One timer drives bots, forced passes, players who walked away and the next deal.
@@ -73,6 +112,7 @@ export class Table extends DurableObject {
     if (s && this.players().length) {
       if (s.phase === 'play') ms = !s.seats[s.turn] ? BOT_MS : E.legalMoves(s, s.turn).length ? AWAY_MS : PASS_MS;
       else if (s.phase === 'over') ms = NEXT_MS;
+      else if (s.pub) ms = LIST_MS;              // waiting to start: stay listed
     }
     if (ms == null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Date.now() + ms);
@@ -87,6 +127,7 @@ export class Table extends DurableObject {
       next = mv ? E.play(s, s.turn, mv.t, mv.side) : E.pass(s, s.turn);
     } else if (s.phase === 'over') next = E.deal(s);
     if (next) await this.commit(next);
+    else { await this.publish(); await this.arm(); }
   }
 
   async webSocketMessage(ws, raw) {
@@ -108,7 +149,7 @@ export class Table extends DurableObject {
         }
         const mode = MODES.includes(m.create.mode) ? m.create.mode : 'partner';
         const scoring = SCORINGS.includes(m.create.scoring) ? m.create.scoring : 'sixlove';
-        s = this.s = Object.assign(E.newMatch(mode, scoring), { code: att.code, seats: [pid, '', '', ''], host: pid, names: {} });
+        s = this.s = Object.assign(E.newMatch(mode, scoring), { code: att.code, seats: [pid, '', '', ''], host: pid, names: {}, pub: m.create.pub === true });
       }
       s.names[pid] = name;
       ws.serializeAttachment({ code: att.code, pid });
@@ -151,6 +192,12 @@ export class Table extends DurableObject {
       fresh.n = s.n + 1;
       return this.commit(fresh);
     }
+    if (m.t === 'public') {
+      if (s.host !== pid) return;
+      s.pub = m.on === true;
+      if (!s.pub) this.listed = this.listed || 'unknown';      // make sure an old listing is removed
+      return this.commit();
+    }
     if (m.t === 'start') {
       if (s.host !== pid || s.phase !== 'lobby') return;
       return this.commit(E.deal(s));
@@ -172,8 +219,9 @@ export class Table extends DurableObject {
   }
 
   async webSocketClose(ws) {
+    try { ws.serializeAttachment({ pid: '' }); } catch (e) {}      // no longer counts as here
     try { ws.close(); } catch (e) {}
-    if (await this.load()) await this.arm();
+    if (await this.load()) { await this.arm(); await this.publish(); }
   }
   async webSocketError(ws) { return this.webSocketClose(ws); }
 }

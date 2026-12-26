@@ -43,7 +43,7 @@ h1,h2,.disp{font-family:"Archivo Black",Archivo,sans-serif;letter-spacing:.01em;
 <div id="menu" hidden>
   <button id="mSeats">Name &amp; seats</button>
   <button id="mRules">Rules</button>
-  <button id="mSound">Sound: on</button>
+  <button id="mSound">Soun' an' vibes</button>
   <button id="mLeave">Leave table</button>
 </div>
 
@@ -93,6 +93,8 @@ h2{font-size:24px;line-height:1.1}
 .seg button[aria-pressed=true]{border-color:var(--gold);background:#2b2110;color:var(--gold)}
 .seg button:disabled{opacity:.55;cursor:default}
 .lab{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--dim);font-weight:700;margin-bottom:-8px}
+.seg.snd button small{display:block;color:var(--dim);font-weight:600;font-size:12px}
+.lab span{text-transform:none;letter-spacing:0;font-weight:600}
 .btn{background:var(--gold);color:#1b1206;border:0;border-radius:12px;padding:13px;font-family:"Archivo Black";font-size:16px;cursor:pointer}
 .btn.alt{background:none;color:var(--ink);border:1.5px solid var(--line);font-family:Archivo,system-ui,sans-serif;font-weight:700}
 .btn:disabled{opacity:.45;cursor:default}
@@ -102,6 +104,7 @@ h2{font-size:24px;line-height:1.1}
 .note{margin:0;color:var(--dim);font-size:13px}
 .link{background:none;border:0;color:var(--gold);text-decoration:underline;cursor:pointer;padding:4px;justify-self:start}
 .tbl{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tbl.one{grid-template-columns:1fr;max-height:46vh;overflow:auto}
 .tbl button{background:#140e08;border:1.5px solid var(--line);border-radius:12px;padding:10px;text-align:left;cursor:pointer;display:grid;gap:2px}
 .tbl button small{color:var(--dim);font-weight:600}
 .tbl button.t0{border-left:4px solid var(--gold)}.tbl button.t1{border-left:4px solid var(--green)}
@@ -124,9 +127,13 @@ h2{font-size:24px;line-height:1.1}
     <div class="seg" id="segScore"><button data-v="sixlove">Six love</button><button data-v="straight">First to six</button></div>
     <p class="note" id="typeNote"></p>
     <button class="btn" id="bSolo">Play against bots</button>
+    <button class="btn alt" id="bPublic" hidden>Public tables</button>
+    <div class="lab" id="pubLab" hidden>Who can find your online table?</div>
+    <div class="seg" id="segPub" hidden><button data-v="no">Private</button><button data-v="yes">Public</button></div>
     <button class="btn alt" id="bCreate" disabled>Start an online table</button>
     <div class="join"><input id="code" maxlength="4" placeholder="CODE" autocomplete="off" aria-label="Table code"><button class="btn alt" id="bJoin" disabled>Join</button></div>
     <p class="note" id="netNote">Checking whether online tables are available…</p>
+    <button class="link" id="bSound">Soun' an' vibes (sound options)</button>
     <button class="link" id="bRules">How the Jamaican rules work</button>
   </div>
 </section>
@@ -140,6 +147,7 @@ h2{font-size:24px;line-height:1.1}
     <div class="tbl" id="lSeats"></div>
     <div class="seg" id="lMode"><button data-v="partner">Partner</button><button data-v="cut">Cut-throat</button></div>
     <div class="seg" id="lScore"><button data-v="sixlove">Six love</button><button data-v="straight">First to six</button></div>
+    <div class="seg" id="lPub"><button data-v="no">Private</button><button data-v="yes">Public</button></div>
     <p class="note" id="lNote"></p>
     <button class="btn" id="bStart">Deal the first game</button>
     <button class="btn alt" id="bCopy">Copy table link</button>
@@ -176,6 +184,34 @@ h2{font-size:24px;line-height:1.1}
       <p>Plain race: first side to six games takes the match. Shutting everyone else out is still a six love.</p>
     </div>
     <button class="btn" id="bRulesClose">Close</button>
+  </div>
+</section>
+
+<section id="public" class="ov" hidden>
+  <div class="card">
+    <h2>Public tables</h2>
+    <p class="note" id="pubNote">Loading…</p>
+    <div class="tbl one" id="pubList"></div>
+    <button class="btn" id="bPublicNew">Start a public table</button>
+    <button class="btn alt" id="bPublicClose">Back</button>
+  </div>
+</section>
+
+<section id="sound" class="ov" hidden>
+  <div class="card">
+    <h2>Soun' an' vibes</h2>
+    <p class="note">Tap one fi hear it. Pick weh yuh like.</p>
+    <div class="lab">How loud yuh want it? <span>· volume</span></div>
+    <div class="seg snd" id="s_vol"><button data-v="0">Lock it off<small>mute</small></button><button data-v="1">Sof' an' easy<small>quiet</small></button><button data-v="2">Mek it loud<small>loud</small></button><button data-v="3">Tun it up!<small>loudest</small></button></div>
+    <div class="lab">How di domino fi lick? <span>· slam sound</span></div>
+    <div class="seg snd" id="s_slam"><button data-v="table">Lick di table<small>wood</small></button><button data-v="zinc">Zinc fence<small>metal clang</small></button><button data-v="rum">Rum bar<small>glasses clink</small></button><button data-v="bass">Soun' system<small>heavy bass</small></button></div>
+    <div class="lab">When smaddy pass <span>· pass sound</span></div>
+    <div class="seg snd" id="s_pass"><button data-v="knock">Knock di table<small>two knocks</small></button><button data-v="teeth">Kiss teeth<small>long hiss</small></button><button data-v="wah">Wah wah waah<small>sad horn</small></button><button data-v="bell">Cow bell<small>two dings</small></button></div>
+    <div class="lab">When yuh win <span>· win sound</span></div>
+    <div class="seg snd" id="s_win"><button data-v="horn">Buss di horn<small>air horn</small></button><button data-v="drum">Nyabinghi drum<small>hand drums</small></button><button data-v="siren">Dub siren<small>sweeping siren</small></button><button data-v="chime">Likkle chime<small>simple notes</small></button></div>
+    <div class="lab">Tell mi when a fi mi turn <span>· turn alert, online</span></div>
+    <div class="seg snd" id="s_turn"><button data-v="yes">Yeah man<small>on</small></button><button data-v="no">No sah<small>off</small></button></div>
+    <button class="btn" id="bSoundClose">Everyting criss</button>
   </div>
 </section>
 
